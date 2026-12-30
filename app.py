@@ -1,5 +1,4 @@
 # CELL 1: install the library, then ask one question
-!pip install -q -U google-genai
 
 from google import genai
 from google.colab import userdata
