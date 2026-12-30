@@ -1,22 +1,46 @@
-# CELL 1: install the library, then ask one question
-!pip install -q -U google-genai
-
+import streamlit as st
 from google import genai
-from google.colab import userdata
+from pydantic import BaseModel
 
-MODEL = "gemini-3.5-flash-lite"   # free tier, roomy daily limit
-client = genai.Client(api_key=userdata.get("GEMINI_API_KEY"))
+MODEL = "gemini-3.5-flash-lite"
+# Paid prices in dollars per 1 million tokens. Check the pricing page and update.
+PRICE_IN, PRICE_OUT = 0.30, 2.50
 
-clause = """52.208-5 Condition of Leased Vehicles.
-As prescribed in 8.1104(b), insert the following clause in solicitations and contracts for leasing motor vehicles, unless the motor vehicles are leased in foreign countries:
-Condition of Leased Vehicles (Apr 1984)
-Each vehicle furnished under this contract shall be of good quality and in safe operating condition, and shall comply with the Federal Motor Vehicle Safety Standards (49 CFR571) and State safety regulations applicable to the vehicle. The Government shall accept or reject the vehicles promptly after receipt. If the Contracting Officer determines that any vehicle furnished is not in compliance with this contract, the Contracting Officer shall promptly inform the Contractor in writing. If the Contractor fails to replace the vehicle or correct the defects as required by the Contracting Officer, the Government may-
-(a) By contract or otherwise, correct the defect or arrange for the lease of a similar vehicle and shall charge or set off against the Contractor any excess costs occasioned thereby; or
-(b) Terminate the contract under the Default clause of this contract."""
+client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
-answer = client.models.generate_content(
-    model=MODEL,
-    contents="Explain this contract clause in plain English for a Contracting Officer, "
-             "in 4 short bullets:\n\n" + clause,
-)
-print(answer.text)
+# This is the form the model must fill in.
+class ClauseFacts(BaseModel):
+    clause_title: str
+    who_must_act: str
+    what_they_must_do: str
+    deadline: str
+    money_at_risk: str
+    confidence: str          # high, medium or low
+
+st.title("Clause fact extractor")
+st.caption("Practice project. Paste public text only. Not legal advice.")
+clause = st.text_area("Paste a clause", height=200)
+
+if st.button("Extract facts") and clause.strip():
+    try:
+        reply = client.models.generate_content(
+            model=MODEL,
+            contents="Fill in the fields using only this text. "
+                     "Write 'not stated' when the text does not say.\n\n" + clause,
+            config={"response_mime_type": "application/json",
+                    "response_schema": ClauseFacts},
+        )
+        facts = ClauseFacts.model_validate_json(reply.text).model_dump()
+        st.table([{"Field": k, "Value": v} for k, v in facts.items()])
+
+        missing = [k for k, v in facts.items() if "not stated" in v.lower()]
+        if missing or facts["confidence"].lower() != "high":
+            st.warning("Needs human review: " + (", ".join(missing) or "low confidence"))
+
+        used = reply.usage_metadata
+        tokens_in = used.prompt_token_count or 0
+        tokens_out = (used.total_token_count or 0) - tokens_in
+        cost = (tokens_in * PRICE_IN + tokens_out * PRICE_OUT) / 1_000_000
+        st.metric("Cost per 1,000 clauses at paid prices", f"${cost * 1000:.2f}")
+    except Exception as error:
+        st.error(f"Extraction failed: {error}")
